@@ -1,0 +1,464 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Unity Shader Color Tool</title>
+<style>
+  :root { color-scheme: light dark; --bg:#f6f6f7; --card:#fff; --fg:#1d1d1f; --mut:#6b6b70; --bd:#d8d8dc; --acc:#2f6fed; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#141416; --card:#1e1e21; --fg:#eaeaec; --mut:#9a9aa2; --bd:#34343a; --acc:#5b8dff; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; background:var(--bg); color:var(--fg); }
+  main { max-width: 980px; margin: 0 auto; padding: 20px; }
+  h1 { font-size: 20px; margin: 4px 0 14px; }
+  h2 { font-size: 15px; margin: 0 0 10px; }
+  section { background:var(--card); border:1px solid var(--bd); border-radius:10px; padding:14px 16px; margin-bottom:14px; }
+  .muted { color:var(--mut); font-size:12.5px; }
+  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  button { font:inherit; padding:6px 12px; border-radius:7px; border:1px solid var(--bd); background:var(--card); color:var(--fg); cursor:pointer; }
+  button.primary { background:var(--acc); border-color:var(--acc); color:#fff; }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  input[type=color] { width:44px; height:30px; border:none; padding:0; background:none; cursor:pointer; }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--bd); vertical-align:middle; }
+  th { color:var(--mut); font-weight:600; font-size:12.5px; }
+  code { font-family: ui-monospace,Menlo,Consolas,monospace; font-size:12.5px; }
+  .slot { display:flex; align-items:center; gap:10px; padding:6px 0; border-bottom:1px dashed var(--bd); }
+  .slot:last-child { border-bottom:none; }
+  .slot .idx { width:88px; font-weight:600; }
+  .slot .hex { width:80px; font-family: ui-monospace,Menlo,Consolas,monospace; }
+  #preview { height: 120px; border-radius: 10px; background:#111; display:flex; align-items:center; justify-content:center; margin: 12px 0 8px; }
+  #pvBox { width: 180px; height: 70px; background:#222; border: 8px solid #000; border-radius: 10px; box-shadow: 0 0 22px #000; }
+  .err { color:#d33; } .ok { color:#1a8a3a; }
+  .hidden { display:none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Unity Shader Color Tool</h1>
+
+  <section>
+    <h2>1. Chọn file gốc</h2>
+    <div class="row">
+      <input type="file" id="fileMain">
+      <span id="mainInfo" class="muted">Chưa chọn file.</span>
+    </div>
+  </section>
+
+  <section>
+    <h2>2. File tham chiếu (jerryd) – tùy chọn</h2>
+    <div class="row">
+      <input type="file" id="fileRef">
+      <button id="btnCopy" disabled>Copy màu từ tham chiếu</button>
+      <span id="refInfo" class="muted"></span>
+    </div>
+    <p class="muted">Copy theo tên thuộc tính màu (Color). Chỉ áp dụng cho các thuộc tính có trong cả hai file.</p>
+  </section>
+
+  <section id="secColors" class="hidden">
+    <h2>3. Màu của file gốc</h2>
+    <table>
+      <thead><tr><th>Thuộc tính</th><th>Mô tả</th><th>Hiện tại</th><th>Màu mới</th><th></th></tr></thead>
+      <tbody id="tblColors"></tbody>
+    </table>
+  </section>
+
+  <section id="secOutline" class="hidden">
+    <h2>4. Viền nhấp nháy</h2>
+    <p class="muted">Thứ tự từ trên xuống là thứ tự nhấp nháy. Dùng ↑ ↓ để đổi thứ tự.</p>
+    <div id="outlineSlots"></div>
+    <div class="row" style="margin-top:10px">
+      <label>Độ mượt:
+        <select id="smooth">
+          <option value="">(giữ nguyên)</option>
+          <option value="0">0 – nhấp nháy gắt</option>
+          <option value="1">1 – mượt</option>
+        </select>
+      </label>
+      <label>Tốc độ xem thử:
+        <input type="range" id="pvSpeed" min="120" max="1500" step="20" value="500">
+        <span id="pvSpeedVal" class="muted">500 ms</span>
+      </label>
+    </div>
+    <div id="preview"><div id="pvBox"></div></div>
+    <p class="muted">Xem thử chỉ là mô phỏng trên web; hiệu ứng thật do shader trong game quyết định.</p>
+  </section>
+
+  <section id="secSave" class="hidden">
+    <div class="row">
+      <button class="primary" id="btnSave" disabled>Tải file đã sửa</button>
+      <button id="btnReset" disabled>Hoàn tác mọi thay đổi</button>
+      <span id="status" class="muted"></span>
+    </div>
+  </section>
+</main>
+
+<script>
+/*CORE_START*/
+
+const OUTLINE_NAMES = ['_OutLineColor','_OutLineColor2','_OutLineColor3','_OutLineColor4','_OutLineColor5','_OutLineColor6','_OutLineColor7'];
+const PROP_TYPES = ['Color','Vector','Float','Range','TexEnv'];
+const utf8 = new TextDecoder('utf-8', { fatal: true });
+
+function lz4Decompress(src, outSize) {
+  const dst = new Uint8Array(outSize);
+  let i = 0, o = 0;
+  while (i < src.length) {
+    const token = src[i++];
+    let lit = token >> 4;
+    if (lit === 15) { let b; do { b = src[i++]; lit += b; } while (b === 255); }
+    dst.set(src.subarray(i, i + lit), o); o += lit; i += lit;
+    if (i >= src.length) break;
+    const off = src[i] | (src[i + 1] << 8); i += 2;
+    let ml = token & 15;
+    if (ml === 15) { let b; do { b = src[i++]; ml += b; } while (b === 255); }
+    ml += 4;
+    const start = o - off;
+    for (let k = 0; k < ml; k++) dst[o++] = dst[start + k];
+  }
+  return dst;
+}
+
+function readCStr(u8, p) {
+  let e = p; while (u8[e] !== 0) e++;
+  return { s: new TextDecoder().decode(u8.subarray(p, e)), p: e + 1 };
+}
+
+function parseUnityFS(buffer) {
+  const u8 = new Uint8Array(buffer);
+  const dv = new DataView(buffer);
+  let c = readCStr(u8, 0);
+  if (c.s !== 'UnityFS') throw new Error('Không phải file UnityFS (AssetBundle).');
+  let p = c.p;
+  const version = dv.getUint32(p, false); p += 4;
+  c = readCStr(u8, p); const unity = c.s; p = c.p;
+  c = readCStr(u8, p); const revision = c.s; p = c.p;
+  const size = Number(dv.getBigInt64(p, false)); p += 8;
+  const csize = dv.getUint32(p, false), usize = dv.getUint32(p + 4, false), flags = dv.getUint32(p + 8, false);
+  p += 12;
+  if (flags & 0x200) p = (p + 15) & ~15;
+  let raw, dataStart;
+  if (flags & 0x80) { raw = u8.subarray(buffer.byteLength - csize); dataStart = p; }
+  else { raw = u8.subarray(p, p + csize); dataStart = p + csize; if (flags & 0x200) dataStart = (dataStart + 15) & ~15; }
+  const info = (flags & 0x3f) === 0 ? raw : lz4Decompress(raw, usize);
+  const idv = new DataView(info.buffer, info.byteOffset, info.byteLength);
+  let q = 16;
+  const nblocks = idv.getInt32(q, false); q += 4;
+  const blocks = [];
+  for (let k = 0; k < nblocks; k++) {
+    blocks.push({ us: idv.getUint32(q, false), cs: idv.getUint32(q + 4, false), bf: idv.getUint16(q + 8, false) }); q += 10;
+  }
+  const nnodes = idv.getInt32(q, false); q += 4;
+  const nodes = [];
+  for (let k = 0; k < nnodes; k++) {
+    const offset = Number(idv.getBigInt64(q, false)), nsize = Number(idv.getBigInt64(q + 8, false)), status = idv.getUint32(q + 16, false);
+    q += 20;
+    const r = readCStr(info, q); q = r.p;
+    nodes.push({ offset, size: nsize, status, name: r.s });
+  }
+  let total = 0; for (const b of blocks) total += b.us;
+  const body = new Uint8Array(total);
+  let bo = 0, bp = dataStart;
+  for (const b of blocks) {
+    const chunk = u8.subarray(bp, bp + b.cs); bp += b.cs;
+    if ((b.bf & 0x3f) === 0) body.set(chunk, bo); else body.set(lz4Decompress(chunk, b.us), bo);
+    bo += b.us;
+  }
+  return { version, unity, revision, flags, nodes, body };
+}
+
+function ustr(body, p) {
+  if (p + 4 > body.length) return null;
+  const dv = new DataView(body.buffer, body.byteOffset, body.byteLength);
+  const n = dv.getInt32(p, true);
+  if (n < 0 || n > 400 || p + 4 + n > body.length) return null;
+  let s;
+  try { s = utf8.decode(body.subarray(p + 4, p + 4 + n)); } catch (e) { return null; }
+  for (let k = 0; k < s.length; k++) if (s.charCodeAt(k) < 32) return null;
+  const q = (p + 4 + n + 3) & ~3;
+  return { s, q };
+}
+
+function scanProps(body) {
+  const dv = new DataView(body.buffer, body.byteOffset, body.byteLength);
+  const out = [];
+  let i = 0;
+  while (i < body.length - 64) {
+    const n = dv.getInt32(i, true);
+    if (n < 2 || n > 60) { i++; continue; }
+    const a = ustr(body, i);
+    if (!a || !a.s.startsWith('_') || !/[A-Za-z]/.test(a.s[1] || '')) { i++; continue; }
+    const b = ustr(body, a.q);
+    if (!b) { i++; continue; }
+    const q2 = b.q;
+    if (q2 + 32 > body.length || dv.getInt32(q2, true) !== 0) { i++; continue; }
+    const typ = dv.getInt32(q2 + 4, true);
+    if (typ < 0 || typ > 4) { i++; continue; }
+    const vals = [0,1,2,3].map(k => dv.getFloat32(q2 + 16 + 4 * k, true));
+    if (vals.some(v => !Number.isFinite(v) || Math.abs(v) > 1e6)) { i++; continue; }
+    out.push({ name: a.s, desc: b.s, type: PROP_TYPES[typ], value: vals, offset: q2 + 16 });
+    i = q2 + 32;   // skip the matched record so no false match lies inside it
+  }
+  return out;
+}
+
+function saveBundle(bundle) {
+  const { version, unity, revision, flags: oflags, nodes, body } = bundle;
+  const flags = oflags & ~0x3f;
+  const CH = 131072;
+  const chunks = [];
+  for (let i = 0; i < body.length; i += CH) chunks.push(body.subarray(i, Math.min(i + CH, body.length)));
+  const enc = new TextEncoder();
+  const parts = [];
+  const u32 = v => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, v, false); return b; };
+  const i32 = v => { const b = new Uint8Array(4); new DataView(b.buffer).setInt32(0, v, false); return b; };
+  const cstr = s => { const e = enc.encode(s); const b = new Uint8Array(e.length + 1); b.set(e); return b; };
+  const info = [];
+  info.push(new Uint8Array(16));
+  info.push(i32(chunks.length));
+  for (const c of chunks) {
+    const b = new Uint8Array(10); const dv = new DataView(b.buffer);
+    dv.setUint32(0, c.length, false); dv.setUint32(4, c.length, false); dv.setUint16(8, 0, false);
+    info.push(b);
+  }
+  info.push(i32(nodes.length));
+  for (const n of nodes) {
+    const b = new Uint8Array(20); const dv = new DataView(b.buffer);
+    dv.setBigInt64(0, BigInt(n.offset), false);
+    dv.setBigInt64(8, BigInt(n.offset === 0 ? body.length : n.size), false);
+    dv.setUint32(16, n.status, false);
+    info.push(b, cstr(n.name));
+  }
+  const infoBytes = concat(info);
+  const head = [cstr('UnityFS'), u32(version), cstr(unity), cstr(revision)];
+  const sizeBuf = new Uint8Array(8);
+  head.push(sizeBuf);
+  const sz = new Uint8Array(12); const sdv = new DataView(sz.buffer);
+  sdv.setUint32(0, infoBytes.length, false); sdv.setUint32(4, infoBytes.length, false); sdv.setUint32(8, flags, false);
+  head.push(sz);
+  let out = concat(head);
+  const pad = (arr, len) => { const need = (16 - (len % 16)) % 16; return need ? new Uint8Array(need) : new Uint8Array(0); };
+  if (flags & 0x200) out = concat([out, pad(out, out.length)]);
+  out = concat([out, infoBytes]);
+  if (flags & 0x200) out = concat([out, pad(out, out.length)]);
+  out = concat([out, ...chunks]);
+  // write total size (int64 BE) into header
+  const sizePos = cstr('UnityFS').length + 4 + cstr(unity).length + cstr(revision).length;
+  new DataView(out.buffer, out.byteOffset, out.byteLength).setBigInt64(sizePos, BigInt(out.length), false);
+  return out;
+}
+
+function concat(arrs) {
+  let n = 0; for (const a of arrs) n += a.length;
+  const out = new Uint8Array(n); let o = 0;
+  for (const a of arrs) { out.set(a, o); o += a.length; }
+  return out;
+}
+
+function hexToRgb(h) {
+  h = h.trim().replace('#', '');
+  if (h.length === 3) h = h.split('').map(c => c + c).join('');
+  if (!/^[0-9a-fA-F]{6}$/.test(h)) throw new Error('Màu không hợp lệ: ' + h);
+  return [0, 2, 4].map(i => parseInt(h.substr(i, 2), 16) / 255);
+}
+function rgbToHex(rgb) {
+  return '#' + rgb.map(v => Math.round(Math.min(1, Math.max(0, v)) * 255).toString(16).padStart(2, '0')).join('');
+}
+
+// edits: Map name -> { kind:'color', rgb:[r,g,b] } | { kind:'range', v }
+function applyEdits(bundle, props, edits) {
+  const body = new Uint8Array(bundle.body);            // copy, keep original intact
+  const dv = new DataView(body.buffer);
+  for (const p of props) {
+    const e = edits.get(p.name);
+    if (!e) continue;
+    if (e.kind === 'color' && p.type === 'Color') {
+      dv.setFloat32(p.offset, e.rgb[0], true);
+      dv.setFloat32(p.offset + 4, e.rgb[1], true);
+      dv.setFloat32(p.offset + 8, e.rgb[2], true);
+    } else if (e.kind === 'range' && p.type === 'Range') {
+      dv.setFloat32(p.offset + 8, e.v, true);          // Range default = z component
+    }
+  }
+  return { ...bundle, body };
+}
+
+
+/*CORE_END*/
+</script>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const state = { main: null, mainName: '', mainProps: [], ref: null, refName: '', refProps: [], edits: new Map() };
+
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const setStatus = (msg, cls='') => { const el = $('status'); el.textContent = msg; el.className = cls || 'muted'; };
+
+  // first occurrence of each Color property name
+  function uniqueColors(props) {
+    const m = new Map();
+    for (const p of props) if (p.type === 'Color' && !m.has(p.name)) m.set(p.name, p);
+    return m;
+  }
+  const isOutline = n => OUTLINE_NAMES.includes(n);
+
+  // current rgb of a Color property (edited value if any, else original)
+  function currentRgb(name) {
+    const e = state.edits.get(name);
+    if (e && e.kind === 'color') return e.rgb;
+    const p = uniqueColors(state.mainProps).get(name);
+    return p ? p.value.slice(0, 3) : [0, 0, 0];
+  }
+  const hexOf = rgb => rgbToHex(rgb);
+
+  function setColor(name, rgb) { state.edits.set(name, { kind: 'color', rgb }); }
+
+  function renderColors() {
+    const tb = $('tblColors'); tb.innerHTML = '';
+    const cols = [...uniqueColors(state.mainProps).values()].filter(p => !isOutline(p.name));
+    $('secColors').classList.toggle('hidden', cols.length === 0);
+    for (const p of cols) {
+      const tr = document.createElement('tr');
+      const cur = currentRgb(p.name);
+      const orig = p.value.slice(0, 3);
+      const edited = state.edits.has(p.name);
+      tr.innerHTML = `<td><code>${esc(p.name)}</code></td>
+        <td class="muted">${esc(p.desc)}</td>
+        <td><span style="display:inline-block;width:18px;height:18px;border-radius:4px;vertical-align:middle;border:1px solid var(--bd);background:${hexOf(orig)}"></span>
+            <code>${hexOf(orig)}</code></td>
+        <td><input type="color" value="${hexOf(cur)}"></td>
+        <td>${edited ? '<span class="ok">đã sửa</span>' : ''}</td>`;
+      tr.querySelector('input').addEventListener('input', e => { setColor(p.name, hexToRgb(e.target.value)); refreshAll(); });
+      tb.appendChild(tr);
+    }
+  }
+
+  function outlineNames() {
+    const present = new Set(state.mainProps.filter(p => p.type === 'Color').map(p => p.name));
+    return OUTLINE_NAMES.filter(n => present.has(n));
+  }
+
+  function renderOutline() {
+    const names = outlineNames();
+    $('secOutline').classList.toggle('hidden', names.length === 0);
+    const box = $('outlineSlots'); box.innerHTML = '';
+    names.forEach((name, i) => {
+      const row = document.createElement('div'); row.className = 'slot';
+      row.innerHTML = `<span class="idx">Màu ${i + 1}</span>
+        <input type="color" value="${hexOf(currentRgb(name))}">
+        <span class="hex">${hexOf(currentRgb(name))}</span>
+        <button data-d="-1" ${i === 0 ? 'disabled' : ''}>↑</button>
+        <button data-d="1" ${i === names.length - 1 ? 'disabled' : ''}>↓</button>
+        <span class="muted"><code>${esc(name)}</code></span>`;
+      row.querySelector('input').addEventListener('input', e => { setColor(name, hexToRgb(e.target.value)); refreshAll(); });
+      row.querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
+        const j = i + Number(b.dataset.d);
+        const a = currentRgb(name), c = currentRgb(names[j]);
+        setColor(name, c); setColor(names[j], a); refreshAll();
+      }));
+      box.appendChild(row);
+    });
+    const hasSmooth = state.mainProps.some(p => p.name === '_OutLineSmooth' && (p.type === 'Range' || p.type === 'Float'));
+    $('smooth').parentElement.classList.toggle('hidden', !hasSmooth);
+    if (!hasSmooth) $('smooth').value = '';
+  }
+
+  // preview: cycle through outline colors in order
+  let pvIdx = 0, pvTimer = null;
+  function startPreview() {
+    if (pvTimer) clearInterval(pvTimer);
+    const names = outlineNames();
+    if (!names.length) return;
+    const speed = Number($('pvSpeed').value);
+    $('pvSpeedVal').textContent = speed + ' ms';
+    const smooth = $('smooth').value === '1';
+    const box = $('pvBox');
+    box.style.transition = smooth ? `border-color ${Math.round(speed * .8)}ms linear, box-shadow ${Math.round(speed * .8)}ms linear` : 'none';
+    pvIdx = 0;
+    const tick = () => {
+      const c = hexOf(currentRgb(names[pvIdx % names.length]));
+      box.style.borderColor = c; box.style.boxShadow = `0 0 22px ${c}`;
+      pvIdx++;
+    };
+    tick();
+    pvTimer = setInterval(tick, speed);
+  }
+
+  function refreshAll() {
+    renderColors(); renderOutline(); startPreview();
+    const any = state.edits.size > 0;
+    $('btnSave').disabled = !state.main;
+    $('btnReset').disabled = !any;
+    if (state.main) {
+      setStatus(any ? `Đã chỉnh ${state.edits.size} thuộc tính.` : 'Chưa có thay đổi.', any ? 'ok' : 'muted');
+    }
+  }
+
+  async function readBundle(file) {
+    const buf = await file.arrayBuffer();
+    const bundle = parseUnityFS(buf);
+    const props = scanProps(bundle.body);
+    return { bundle, props };
+  }
+
+  $('fileMain').addEventListener('change', async e => {
+    const f = e.target.files[0]; if (!f) return;
+    try {
+      const { bundle, props } = await readBundle(f);
+      state.main = bundle; state.mainProps = props; state.mainName = f.name; state.edits = new Map();
+      const nColor = uniqueColors(props).size;
+      $('mainInfo').textContent = `${f.name} – ${nColor} thuộc tính màu, ${outlineNames().length} màu viền`;
+      $('btnCopy').disabled = !state.ref;
+      refreshAll();
+    } catch (err) { $('mainInfo').innerHTML = `<span class="err">${esc(err.message)}</span>`; }
+  });
+
+  $('fileRef').addEventListener('change', async e => {
+    const f = e.target.files[0]; if (!f) return;
+    try {
+      const { bundle, props } = await readBundle(f);
+      state.ref = bundle; state.refProps = props; state.refName = f.name;
+      $('refInfo').textContent = `${f.name} – ${uniqueColors(props).size} thuộc tính màu`;
+      $('btnCopy').disabled = !state.main;
+    } catch (err) { $('refInfo').innerHTML = `<span class="err">${esc(err.message)}</span>`; }
+  });
+
+  $('btnCopy').addEventListener('click', () => {
+    if (!state.main || !state.ref) return;
+    const refMap = uniqueColors(state.refProps);
+    let n = 0;
+    for (const [name] of uniqueColors(state.mainProps)) {
+      const r = refMap.get(name);
+      if (r) { setColor(name, r.value.slice(0, 3)); n++; }
+    }
+    setStatus(`Đã copy ${n} màu từ ${state.refName}.`, 'ok');
+    refreshAll();
+  });
+
+  $('smooth').addEventListener('change', e => {
+    if (e.target.value === '') state.edits.delete('_OutLineSmooth');
+    else state.edits.set('_OutLineSmooth', { kind: 'range', v: Number(e.target.value) });
+    refreshAll();
+  });
+
+  $('pvSpeed').addEventListener('input', startPreview);
+
+  $('btnReset').addEventListener('click', () => { state.edits = new Map(); refreshAll(); setStatus('Đã hoàn tác.', 'muted'); });
+
+  $('btnSave').addEventListener('click', () => {
+    if (!state.main) return;
+    try {
+      const out = saveBundle(applyEdits(state.main, state.mainProps, state.edits));
+      const blob = new Blob([out], { type: 'application/octet-stream' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = state.mainName + '_edited';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+      setStatus(`Đã tạo file ${a.download} (${out.length.toLocaleString('vi-VN')} byte).`, 'ok');
+    } catch (err) { setStatus('Lỗi khi lưu: ' + err.message, 'err'); }
+  });
+})();
+</script>
+</body>
+</html>
